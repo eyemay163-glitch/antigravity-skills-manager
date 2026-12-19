@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 const APP_URI = 'ui://skills-manager/app.html';
+const FALLBACK_VERSION = '1.1.0';
+
+function readPluginManifest() {
+  try {
+    const p = path.join(PLUGIN_ROOT, 'plugin.json');
+    if (fs.existsSync(p)) {
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    }
+  } catch {
+    // Ignore
+  }
+  return { version: FALLBACK_VERSION, repository: '' };
+}
 
 function resolveAppHtmlPath() {
   const sameDir = path.join(__dirname, 'app.html');
@@ -54,6 +68,77 @@ function loadState() {
 function saveState(state) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), 'utf8');
+}
+
+function stripAnsi(str) {
+  return String(str || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+function runCommand(cmd, args, options = {}) {
+  const { cwd, timeoutMs = 60000, env = {} } = options;
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        NO_COLOR: '1',
+        FORCE_COLOR: '0',
+        GIT_TERMINAL_PROMPT: '0',
+        ...env,
+      },
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let finished = false;
+
+    const timer = setTimeout(() => {
+      if (!finished) {
+        finished = true;
+        try {
+          child.kill();
+        } catch {
+          // Ignore
+        }
+        resolve({ code: -1, stdout, stderr: `${stderr}\nCommand timed out after ${timeoutMs}ms`.trim() });
+      }
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      if (!finished) {
+        finished = true;
+        clearTimeout(timer);
+        resolve({ code: -1, stdout, stderr: err.message });
+      }
+    });
+    child.on('close', (code) => {
+      if (!finished) {
+        finished = true;
+        clearTimeout(timer);
+        resolve({ code: code ?? 0, stdout, stderr });
+      }
+    });
+  });
+}
+
+function runSkillsCli(args, timeoutMs = 120000) {
+  const isWin = process.platform === 'win32';
+  if (isWin) {
+    return runCommand('cmd.exe', ['/d', '/s', '/c', 'npx', '--yes', 'skills', ...args], { timeoutMs });
+  }
+  return runCommand('npx', ['--yes', 'skills', ...args], { timeoutMs });
+}
+
+function runGit(args, cwd, timeoutMs = 20000) {
+  return runCommand('git', args, { cwd, timeoutMs });
 }
 
 function stripQuotes(str) {
@@ -253,6 +338,8 @@ function inspectSkillEntry(root, entryName, dirPath, isFromDisabledDir, lockSkil
   const disabledMode = enabled ? null : isFromDisabledDir ? 'moved' : 'renamed';
 
   const lockEntry = root.lockAware && lockSkills ? lockSkills[entryName] : null;
+  const isGitRepo = !root.isBuiltin && fs.existsSync(path.join(dirPath, '.git'));
+  const updateKind = root.isBuiltin ? null : lockEntry ? 'cli' : isGitRepo ? 'git' : null;
   const id = `${root.id}::${isFromDisabledDir ? 'disabled' : 'active'}::${entryName}`;
 
   let fileCount = 0;
@@ -278,8 +365,9 @@ function inspectSkillEntry(root, entryName, dirPath, isFromDisabledDir, lockSkil
     isBuiltin: root.isBuiltin,
     isSymlink,
     linkTarget,
-    source: lockEntry?.source || null,
+    source: lockEntry?.source || (isGitRepo ? 'git' : null),
     sourceUrl: lockEntry?.sourceUrl || null,
+    updateKind,
     fileCount,
   };
 }
@@ -334,16 +422,26 @@ function scanAllSkills(extraWorkspace) {
   });
 
   const userSkills = skills.filter((s) => !s.isBuiltin);
+  const manifest = readPluginManifest();
+  const pluginInfo = {
+    version: manifest.version || FALLBACK_VERSION,
+    isGitRepo: fs.existsSync(path.join(PLUGIN_ROOT, '.git')),
+    pluginRoot: PLUGIN_ROOT,
+    repository: typeof manifest.repository === 'string' ? manifest.repository : manifest.repository?.url || '',
+  };
+
   const summary = {
     totalUser: userSkills.length,
     enabledUser: userSkills.filter((s) => s.enabled).length,
     disabledUser: userSkills.filter((s) => !s.enabled).length,
+    updatableUser: userSkills.filter((s) => Boolean(s.updateKind)).length,
     totalBuiltin: skills.filter((s) => s.isBuiltin).length,
   };
 
   return {
     skills,
     summary,
+    pluginInfo,
     workspaces: state.workspaces,
     scannedAt: new Date().toISOString(),
   };
@@ -405,6 +503,203 @@ function toggleSkillById(skillId) {
     skillName: target.name,
     message: `Enabled /${target.name}`,
     data: scanAllSkills(),
+  };
+}
+
+async function updateSkillById(skillId) {
+  const snapshot = scanAllSkills();
+  const target = snapshot.skills.find((s) => s.id === skillId);
+  if (!target) {
+    throw new Error('Skill not found.');
+  }
+  if (target.isBuiltin) {
+    throw new Error('Built-in skills are managed by Antigravity and cannot be updated here.');
+  }
+  if (!target.enabled) {
+    throw new Error(`Please enable /${target.name} before updating it.`);
+  }
+  if (!target.updateKind) {
+    throw new Error(`/${target.name} is a local skill with no tracked remote source.`);
+  }
+
+  if (target.updateKind === 'cli') {
+    const res = await runSkillsCli(['update', '-g', target.folder, '-y']);
+    const log = stripAnsi(`${res.stdout}\n${res.stderr}`).trim();
+    if (res.code !== 0) {
+      throw new Error(log || `Failed to update /${target.name} via npx skills.`);
+    }
+    return {
+      action: 'updated',
+      updateKind: 'cli',
+      skillName: target.name,
+      log,
+      message: `Updated /${target.name}`,
+      data: scanAllSkills(),
+    };
+  }
+
+  // Git-cloned skill update
+  const statusRes = await runGit(['status', '--porcelain'], target.path, 10000);
+  if (statusRes.code !== 0) {
+    throw new Error(stripAnsi(statusRes.stderr).trim() || 'Unable to inspect git status.');
+  }
+  if (statusRes.stdout.trim()) {
+    throw new Error(`/${target.name} has uncommitted local changes. Commit or stash them before updating.`);
+  }
+
+  const beforeRes = await runGit(['rev-parse', '--short', 'HEAD'], target.path, 10000);
+  const pullRes = await runGit(['pull', '--ff-only'], target.path, 30000);
+  const log = stripAnsi(`${pullRes.stdout}\n${pullRes.stderr}`).trim();
+  if (pullRes.code !== 0) {
+    throw new Error(log || `git pull failed for /${target.name}.`);
+  }
+  const afterRes = await runGit(['rev-parse', '--short', 'HEAD'], target.path, 10000);
+  const beforeSha = beforeRes.stdout.trim();
+  const afterSha = afterRes.stdout.trim();
+  const changed = Boolean(beforeSha && afterSha && beforeSha !== afterSha);
+
+  return {
+    action: 'updated',
+    updateKind: 'git',
+    skillName: target.name,
+    changed,
+    beforeSha,
+    afterSha,
+    log,
+    message: changed ? `Updated /${target.name} (${beforeSha} -> ${afterSha})` : `/${target.name} is already up to date`,
+    data: scanAllSkills(),
+  };
+}
+
+async function resolveGitUpstream(cwd) {
+  const upstreamRes = await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd, 5000);
+  if (upstreamRes.code === 0 && upstreamRes.stdout.trim()) {
+    return upstreamRes.stdout.trim();
+  }
+  const branchRes = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, 5000);
+  const branch = branchRes.stdout.trim() || 'main';
+  return `origin/${branch}`;
+}
+
+async function checkSelfUpdate() {
+  const manifest = readPluginManifest();
+  const currentVersion = manifest.version || FALLBACK_VERSION;
+  const isGitRepo = fs.existsSync(path.join(PLUGIN_ROOT, '.git'));
+
+  if (!isGitRepo) {
+    return {
+      isGitRepo: false,
+      currentVersion,
+      hasUpdate: false,
+      behindCount: 0,
+      dirty: false,
+      message: 'This plugin copy was not installed via git clone, so automatic self-update is unavailable.',
+    };
+  }
+
+  const fetchRes = await runGit(['fetch', '--quiet'], PLUGIN_ROOT, 20000);
+  if (fetchRes.code !== 0) {
+    const errText = stripAnsi(`${fetchRes.stderr}\n${fetchRes.stdout}`).trim();
+    throw new Error(errText || 'git fetch failed. Check your network or repository access.');
+  }
+
+  const upstream = await resolveGitUpstream(PLUGIN_ROOT);
+  const [headRes, remoteRes, countRes, statusRes] = await Promise.all([
+    runGit(['rev-parse', '--short', 'HEAD'], PLUGIN_ROOT, 5000),
+    runGit(['rev-parse', '--short', upstream], PLUGIN_ROOT, 5000),
+    runGit(['rev-list', '--count', `HEAD..${upstream}`], PLUGIN_ROOT, 5000),
+    runGit(['status', '--porcelain'], PLUGIN_ROOT, 5000),
+  ]);
+
+  if (remoteRes.code !== 0) {
+    throw new Error(`Unable to resolve remote branch ${upstream}.`);
+  }
+
+  const localSha = headRes.stdout.trim();
+  const remoteSha = remoteRes.stdout.trim();
+  const behindCount = Number.parseInt(countRes.stdout.trim(), 10) || 0;
+  const dirty = statusRes.stdout.trim().length > 0;
+
+  let latestCommitMessage = '';
+  let remoteVersion = currentVersion;
+  if (behindCount > 0) {
+    const msgRes = await runGit(['log', '-1', '--pretty=%s', upstream], PLUGIN_ROOT, 5000);
+    latestCommitMessage = msgRes.stdout.trim();
+    const pkgRes = await runGit(['show', `${upstream}:plugin.json`], PLUGIN_ROOT, 5000);
+    if (pkgRes.code === 0) {
+      try {
+        const remoteManifest = JSON.parse(pkgRes.stdout);
+        if (remoteManifest.version) remoteVersion = remoteManifest.version;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  return {
+    isGitRepo: true,
+    currentVersion,
+    remoteVersion,
+    localSha,
+    remoteSha,
+    upstream,
+    behindCount,
+    hasUpdate: behindCount > 0,
+    dirty,
+    latestCommitMessage,
+  };
+}
+
+async function performSelfUpdate() {
+  const check = await checkSelfUpdate();
+  if (!check.isGitRepo) {
+    throw new Error(check.message);
+  }
+  if (check.dirty) {
+    throw new Error('Plugin directory has uncommitted local edits. Please commit or discard them before self-updating.');
+  }
+  if (!check.hasUpdate) {
+    return {
+      updated: false,
+      serverChanged: false,
+      currentVersion: check.currentVersion,
+      newVersion: check.currentVersion,
+      beforeSha: check.localSha,
+      afterSha: check.localSha,
+      message: `Skills Manager v${check.currentVersion} is already up to date.`,
+    };
+  }
+
+  const diffRes = await runGit(['diff', '--name-only', `HEAD..${check.upstream}`], PLUGIN_ROOT, 5000);
+  const changedFiles = diffRes.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const serverChanged = changedFiles.some((f) => f === 'dist/server.mjs' || f === 'mcp_config.json');
+
+  const pullRes = await runGit(['pull', '--ff-only'], PLUGIN_ROOT, 30000);
+  const log = stripAnsi(`${pullRes.stdout}\n${pullRes.stderr}`).trim();
+  if (pullRes.code !== 0) {
+    throw new Error(log || 'git pull --ff-only failed.');
+  }
+
+  const afterManifest = readPluginManifest();
+  const afterShaRes = await runGit(['rev-parse', '--short', 'HEAD'], PLUGIN_ROOT, 5000);
+  const newVersion = afterManifest.version || check.remoteVersion || check.currentVersion;
+  const afterSha = afterShaRes.stdout.trim();
+
+  return {
+    updated: true,
+    serverChanged,
+    changedFiles,
+    currentVersion: check.currentVersion,
+    newVersion,
+    beforeSha: check.localSha,
+    afterSha,
+    log,
+    message: serverChanged
+      ? `Updated to v${newVersion} (${afterSha}). Refresh the MCP server or restart Antigravity to apply server changes.`
+      : `Updated to v${newVersion} (${afterSha}). Reopen this view to load the new UI.`,
   };
 }
 
@@ -524,7 +819,7 @@ function removeWorkspacePath(wsPath) {
 const server = new Server(
   {
     name: 'antigravity-skills-manager',
-    version: '1.0.0',
+    version: readPluginManifest().version || FALLBACK_VERSION,
   },
   {
     capabilities: {
@@ -580,7 +875,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         name: 'open_skills_manager',
         title: 'Skills Manager',
         description:
-          'Open the interactive Skills Manager panel to view all installed Antigravity skills, toggle them on/off, preview SKILL.md, or safely delete them.',
+          'Open the interactive Skills Manager panel to view all installed Antigravity skills, toggle them on/off, update individual skills, self-update the plugin, preview SKILL.md, or safely delete them.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -623,6 +918,31 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ['id'],
           properties: { id: { type: 'string' } },
         },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_update_skill',
+        title: 'Update Skill (App)',
+        description: 'Update an individual tracked skill via npx skills or git pull.',
+        inputSchema: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'string' } },
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_check_self_update',
+        title: 'Check Plugin Update (App)',
+        description: 'Check if a newer commit or version of Skills Manager is available on the Git remote.',
+        inputSchema: { type: 'object', properties: {} },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_self_update',
+        title: 'Update Plugin (App)',
+        description: 'Pull the latest pre-bundled release of Skills Manager via git pull --ff-only.',
+        inputSchema: { type: 'object', properties: {} },
         _meta: { ui: { visibility: ['app'] } },
       },
       {
@@ -683,7 +1003,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         .map((s) => `- /${s.name} [${s.enabled ? 'enabled' : 'disabled'}] (${s.scopeLabel})`)
         .join('\n');
       const text =
-        `Skills Manager opened. Found ${data.summary.totalUser} user skills ` +
+        `Skills Manager v${data.pluginInfo.version} opened. Found ${data.summary.totalUser} user skills ` +
         `(${data.summary.enabledUser} enabled, ${data.summary.disabledUser} disabled) ` +
         `and ${data.summary.totalBuiltin} built-in skills.` +
         (userList ? `\n\n${userList}` : '');
@@ -703,6 +1023,30 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     if (name === 'app_toggle_skill') {
       const res = toggleSkillById(args.id);
+      return {
+        content: [{ type: 'text', text: res.message }],
+        structuredContent: res,
+      };
+    }
+
+    if (name === 'app_update_skill') {
+      const res = await updateSkillById(args.id);
+      return {
+        content: [{ type: 'text', text: res.message }],
+        structuredContent: res,
+      };
+    }
+
+    if (name === 'app_check_self_update') {
+      const res = await checkSelfUpdate();
+      return {
+        content: [{ type: 'text', text: res.hasUpdate ? `Update available: ${res.behindCount} new commit(s).` : 'Already up to date.' }],
+        structuredContent: res,
+      };
+    }
+
+    if (name === 'app_self_update') {
+      const res = await performSelfUpdate();
       return {
         content: [{ type: 'text', text: res.message }],
         structuredContent: res,

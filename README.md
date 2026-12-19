@@ -11,6 +11,8 @@ A lightweight, native **MCP App** plugin for **Google Antigravity** that lets yo
 - **Native Antigravity UI**: Opens full-page from the left sidebar (`Skills Manager`) or in the conversation side pane, automatically matching Antigravity's light/dark theme.
 - **Zero Background Footprint**: Runs as a standard stdio MCP server managed by Antigravity — starts only when Antigravity opens and exits cleanly (`<10ms`) when Antigravity closes or disables the plugin.
 - **Non-Destructive Toggle**: Turn any user skill off or on with one click (moves cleanly between `skills/` and sibling `.skills-disabled/` without deleting files).
+- **Per-Skill Update**: Individually update skills installed via `npx skills` (`.skill-lock.json`) or `git clone` (`git pull --ff-only`) right from the list.
+- **One-Click Plugin Self-Update**: Check for new releases and self-update Skills Manager directly from the header (`git pull --ff-only`, zero rebuild required).
 - **Safe Delete & Symlink Protection**: Confirmation dialog before deletion; detects symlinks/junctions and unlinks safely without touching target directories; cleans `.skill-lock.json` entries automatically.
 - **Read-Only Built-in Protection**: Built-in Antigravity skills are clearly badged and protected from accidental modification.
 - **Multi-Scope & Bilingual**: Scans global directories (`~/.agents/skills`, `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`), optional project workspaces, and switches seamlessly between English and Chinese (`EN / 中`).

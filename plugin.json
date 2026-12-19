@@ -1,14 +1,14 @@
 {
   "name": "skills-manager",
   "displayName": "Skills Manager",
-  "version": "1.0.0",
-  "description": "Visual manager for Antigravity skills: view all installed skills, toggle them on/off without losing files, preview SKILL.md, and safely delete skills directly inside Antigravity.",
+  "version": "1.1.0",
+  "description": "Visual manager for Antigravity skills: view all installed skills, toggle them on/off without losing files, update individual skills, self-update the plugin, preview SKILL.md, and safely delete skills directly inside Antigravity.",
   "author": "eyemay163-glitch",
   "repository": "https://github.com/eyemay163-glitch/antigravity-skills-manager",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Skills Manager",
     "List all my installed skills",
-    "Check which skills are currently disabled"
+    "Check if Skills Manager or any skill has updates"
   ]
 }

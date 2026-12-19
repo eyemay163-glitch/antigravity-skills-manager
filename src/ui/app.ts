@@ -22,7 +22,15 @@ interface SkillItem {
   linkTarget: string | null;
   source: string | null;
   sourceUrl: string | null;
+  updateKind: 'cli' | 'git' | null;
   fileCount: number;
+}
+
+interface PluginInfo {
+  version: string;
+  isGitRepo: boolean;
+  pluginRoot: string;
+  repository: string;
 }
 
 interface ScanPayload {
@@ -31,10 +39,26 @@ interface ScanPayload {
     totalUser: number;
     enabledUser: number;
     disabledUser: number;
+    updatableUser?: number;
     totalBuiltin: number;
   };
+  pluginInfo?: PluginInfo;
   workspaces: string[];
   scannedAt: string;
+}
+
+interface SelfUpdateCheck {
+  isGitRepo: boolean;
+  currentVersion: string;
+  remoteVersion?: string;
+  localSha?: string;
+  remoteSha?: string;
+  upstream?: string;
+  behindCount: number;
+  hasUpdate: boolean;
+  dirty: boolean;
+  latestCommitMessage?: string;
+  message?: string;
 }
 
 type FilterTab = 'user' | 'enabled' | 'disabled' | 'builtin';
@@ -49,6 +73,8 @@ const STRINGS = {
       `已安装 ${u} 个自定义 Skill（${e} 个开启，${d} 个关闭）· 系统内置 ${b} 个`,
     workspacesBtn: '项目目录',
     workspacesTip: '添加项目路径以管理项目级 .agents/skills',
+    selfUpdateBtn: '更新插件',
+    selfUpdateTip: '检查并更新 Skills Manager 管理器插件本身',
     refreshBtn: '刷新',
     langSwitch: 'EN',
     langSwitchTip: 'Switch to English',
@@ -71,11 +97,15 @@ const STRINGS = {
     badgeReadonlyTip: '系统内置 Skill，受保护不可删除',
     noDesc: '（无描述）',
     previewTip: '查看 SKILL.md 与路径',
+    updateCliTip: '通过 npx skills 单独更新此 Skill',
+    updateGitTip: '通过 git pull 单独更新此 Skill',
+    updateDisabledTip: '请先开启此 Skill 再更新',
     toggleOffTip: '点击关闭此 Skill（无损停用）',
     toggleOnTip: '点击重新开启此 Skill',
     deleteLinkTip: '移除链接（保留源目录）',
     deleteTip: '删除此 Skill',
     cancelBtn: '取消',
+    closeBtn: '关闭',
     copyPathBtn: '复制路径',
     closeLabel: '关闭',
     emptyFile: '(空文件)',
@@ -87,6 +117,21 @@ const STRINGS = {
     deletingBtn: '删除中...',
     unlinkBtn: '移除链接',
     permDeleteBtn: '永久删除',
+    selfUpdateTitle: '更新 Skills Manager 插件',
+    selfUpdateChecking: '正在连接远程 Git 仓库检查更新...',
+    selfUpdateNotGit: '当前插件不是通过 git clone 安装的，暂不支持自动拉取更新。如需一键更新，请用 git clone 安装到插件目录。',
+    selfUpdateLatest: (ver: string, sha: string) => `当前已是最新版本（v${ver}${sha ? ` · ${sha}` : ''}）。`,
+    selfUpdateAvail: (cur: string, rem: string, count: number) =>
+      `发现新版本：v${cur} → v${rem}（落后 ${count} 个提交）`,
+    selfUpdateLatestCommit: '最新提交',
+    selfUpdateDirtyWarn: '检测到插件目录存在未提交的本地修改，请先清理或提交后再更新。',
+    selfUpdatePullBtn: '立即更新',
+    selfUpdatePullingBtn: '更新中...',
+    selfUpdateRecheckBtn: '重新检查',
+    selfUpdateDoneServer: (ver: string, sha: string) =>
+      `已更新到 v${ver}（${sha}）。因服务端有变动，请刷新 MCP 服务或重启一次 Antigravity 生效。`,
+    selfUpdateDoneUi: (ver: string, sha: string) =>
+      `已更新到 v${ver}（${sha}）。重新打开此面板即可使用新版界面。`,
     toastCopied: '已复制路径到剪贴板',
     toastCopyFailed: '复制失败，请手动选中复制',
     toastRefreshed: '列表已刷新',
@@ -94,6 +139,9 @@ const STRINGS = {
     toastDisabled: (name: string) => `已关闭 /${name}（新对话生效）`,
     toastEnabled: (name: string) => `已开启 /${name}（新对话生效）`,
     toastToggleFailed: '切换状态失败',
+    toastUpdating: (name: string) => `正在更新 /${name}...`,
+    toastUpdated: (msg: string) => msg,
+    toastUpdateFailed: '更新 Skill 失败',
     toastUnlinked: (name: string) => `已移除链接 /${name}（源目录已保留）`,
     toastDeleted: (name: string) => `已删除 /${name}`,
     toastDeleteFailed: '删除失败',
@@ -112,6 +160,8 @@ const STRINGS = {
       `${u} installed (${e} enabled, ${d} disabled) · ${b} built-in`,
     workspacesBtn: 'Workspaces',
     workspacesTip: 'Add a project path to manage workspace-level .agents/skills',
+    selfUpdateBtn: 'Update Plugin',
+    selfUpdateTip: 'Check and update the Skills Manager plugin itself',
     refreshBtn: 'Refresh',
     langSwitch: '中',
     langSwitchTip: '切换为中文',
@@ -134,11 +184,15 @@ const STRINGS = {
     badgeReadonlyTip: 'Built-in skill cannot be modified or deleted',
     noDesc: '(No description)',
     previewTip: 'Preview SKILL.md & path',
+    updateCliTip: 'Update this skill via npx skills',
+    updateGitTip: 'Update this skill via git pull',
+    updateDisabledTip: 'Enable this skill before updating',
     toggleOffTip: 'Disable skill (non-destructive)',
     toggleOnTip: 'Re-enable skill',
     deleteLinkTip: 'Remove link (preserves source folder)',
     deleteTip: 'Delete skill',
     cancelBtn: 'Cancel',
+    closeBtn: 'Close',
     copyPathBtn: 'Copy Path',
     closeLabel: 'Close',
     emptyFile: '(Empty file)',
@@ -150,6 +204,21 @@ const STRINGS = {
     deletingBtn: 'Deleting...',
     unlinkBtn: 'Remove Link',
     permDeleteBtn: 'Delete Permanently',
+    selfUpdateTitle: 'Update Skills Manager Plugin',
+    selfUpdateChecking: 'Checking Git remote for updates...',
+    selfUpdateNotGit: 'This plugin copy was not installed via git clone, so automatic self-update is unavailable.',
+    selfUpdateLatest: (ver: string, sha: string) => `You are already up to date (v${ver}${sha ? ` · ${sha}` : ''}).`,
+    selfUpdateAvail: (cur: string, rem: string, count: number) =>
+      `Update available: v${cur} → v${rem} (${count} new commit${count === 1 ? '' : 's'})`,
+    selfUpdateLatestCommit: 'Latest commit',
+    selfUpdateDirtyWarn: 'Uncommitted local edits detected in the plugin folder. Commit or discard them before updating.',
+    selfUpdatePullBtn: 'Update Now',
+    selfUpdatePullingBtn: 'Updating...',
+    selfUpdateRecheckBtn: 'Check Again',
+    selfUpdateDoneServer: (ver: string, sha: string) =>
+      `Updated to v${ver} (${sha}). Refresh the MCP server or restart Antigravity to load server changes.`,
+    selfUpdateDoneUi: (ver: string, sha: string) =>
+      `Updated to v${ver} (${sha}). Reopen this panel to load the updated UI.`,
     toastCopied: 'Path copied to clipboard',
     toastCopyFailed: 'Copy failed — please copy manually',
     toastRefreshed: 'Skills refreshed',
@@ -157,6 +226,9 @@ const STRINGS = {
     toastDisabled: (name: string) => `Disabled /${name} (effective in new chats)`,
     toastEnabled: (name: string) => `Enabled /${name} (effective in new chats)`,
     toastToggleFailed: 'Failed to toggle skill',
+    toastUpdating: (name: string) => `Updating /${name}...`,
+    toastUpdated: (msg: string) => msg,
+    toastUpdateFailed: 'Failed to update skill',
     toastUnlinked: (name: string) => `Unlinked /${name} (source preserved)`,
     toastDeleted: (name: string) => `Deleted /${name}`,
     toastDeleteFailed: 'Delete failed',
@@ -174,7 +246,7 @@ function detectLocale(hint?: string): Locale {
   return raw.startsWith('zh') ? 'zh' : 'en';
 }
 
-const app = new App({ name: 'Skills Manager', version: '1.0.0' }, {});
+const app = new App({ name: 'Skills Manager', version: '1.1.0' }, {});
 
 let locale: Locale = detectLocale();
 let localeManuallySet = false;
@@ -187,10 +259,24 @@ let payload: ScanPayload = {
 let activeTab: FilterTab = 'user';
 let searchQuery = '';
 let busyIds = new Set<string>();
+let updatingIds = new Set<string>();
 let isLoading = true;
 let showWorkspaceBar = false;
 let pendingDelete: SkillItem | null = null;
 let toastTimer: number | null = null;
+
+// Self-update modal state
+let selfUpdateOpen = false;
+let selfUpdatePhase: 'checking' | 'checked' | 'updating' | 'done' | 'error' = 'checking';
+let selfUpdateCheck: SelfUpdateCheck | null = null;
+let selfUpdateResult: {
+  updated: boolean;
+  serverChanged: boolean;
+  newVersion: string;
+  afterSha: string;
+  log?: string;
+} | null = null;
+let selfUpdateError = '';
 
 const rootEl = document.getElementById('app')!;
 
@@ -215,7 +301,7 @@ function showToast(message: string, isError = false) {
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     el.className = 'toast';
-  }, 3200);
+  }, 3600);
 }
 
 function extractStructured<T>(result: any): T | null {
@@ -274,7 +360,7 @@ async function refreshList(silent = false) {
 }
 
 async function handleToggle(skill: SkillItem) {
-  if (skill.isBuiltin || busyIds.has(skill.id)) return;
+  if (skill.isBuiltin || busyIds.has(skill.id) || updatingIds.has(skill.id)) return;
   busyIds.add(skill.id);
   render();
   try {
@@ -295,6 +381,80 @@ async function handleToggle(skill: SkillItem) {
     busyIds.delete(skill.id);
     render();
   }
+}
+
+async function handleUpdateSkill(skill: SkillItem) {
+  if (!skill.updateKind || !skill.enabled || updatingIds.has(skill.id) || busyIds.has(skill.id)) return;
+  updatingIds.add(skill.id);
+  render();
+  showToast(t().toastUpdating(skill.name));
+  try {
+    const res = await app.callServerTool({
+      name: 'app_update_skill',
+      arguments: { id: skill.id },
+    });
+    if (res.isError) {
+      showToast(extractErrorText(res, t().toastUpdateFailed), true);
+    } else {
+      const body = extractStructured<{ message: string; data: ScanPayload }>(res);
+      if (body?.data) payload = body.data;
+      showToast(t().toastUpdated(body?.message || `Updated /${skill.name}`));
+    }
+  } catch (err: any) {
+    showToast(err?.message || t().toastUpdateFailed, true);
+  } finally {
+    updatingIds.delete(skill.id);
+    render();
+  }
+}
+
+async function openSelfUpdateModal() {
+  selfUpdateOpen = true;
+  selfUpdatePhase = 'checking';
+  selfUpdateCheck = null;
+  selfUpdateResult = null;
+  selfUpdateError = '';
+  renderSelfUpdateModal();
+
+  try {
+    const res = await app.callServerTool({ name: 'app_check_self_update', arguments: {} });
+    if (res.isError) {
+      selfUpdatePhase = 'error';
+      selfUpdateError = extractErrorText(res, 'Check failed');
+    } else {
+      selfUpdateCheck = extractStructured<SelfUpdateCheck>(res);
+      selfUpdatePhase = 'checked';
+    }
+  } catch (err: any) {
+    selfUpdatePhase = 'error';
+    selfUpdateError = err?.message || 'Check failed';
+  }
+  renderSelfUpdateModal();
+}
+
+async function executeSelfUpdate() {
+  selfUpdatePhase = 'updating';
+  selfUpdateError = '';
+  renderSelfUpdateModal();
+
+  try {
+    const res = await app.callServerTool({ name: 'app_self_update', arguments: {} });
+    if (res.isError) {
+      selfUpdatePhase = 'error';
+      selfUpdateError = extractErrorText(res, 'Update failed');
+    } else {
+      selfUpdateResult = extractStructured(res);
+      selfUpdatePhase = 'done';
+      if (selfUpdateResult?.newVersion && payload.pluginInfo) {
+        payload.pluginInfo.version = selfUpdateResult.newVersion;
+        render();
+      }
+    }
+  } catch (err: any) {
+    selfUpdatePhase = 'error';
+    selfUpdateError = err?.message || 'Update failed';
+  }
+  renderSelfUpdateModal();
 }
 
 async function confirmDelete() {
@@ -459,10 +619,90 @@ function renderDeleteModal() {
   backdrop.classList.remove('hidden');
 }
 
+function renderSelfUpdateModal() {
+  const backdrop = document.getElementById('self-update-modal')!;
+  if (!selfUpdateOpen) {
+    backdrop.classList.add('hidden');
+    return;
+  }
+  const i18n = t();
+  const titleEl = document.getElementById('self-update-title')!;
+  const bodyEl = document.getElementById('self-update-body')!;
+  const footerEl = document.getElementById('self-update-footer')!;
+
+  titleEl.textContent = i18n.selfUpdateTitle;
+
+  if (selfUpdatePhase === 'checking') {
+    bodyEl.innerHTML = `<p style="margin:0;">${i18n.selfUpdateChecking}</p>`;
+    footerEl.innerHTML = `<button class="btn" id="su-close-btn">${i18n.closeBtn}</button>`;
+  } else if (selfUpdatePhase === 'error') {
+    bodyEl.innerHTML = `<div class="callout callout-danger" style="margin-top:0;">${escapeHtml(selfUpdateError)}</div>`;
+    footerEl.innerHTML = `
+      <button class="btn" id="su-close-btn">${i18n.closeBtn}</button>
+      <button class="btn btn-primary" id="su-recheck-btn">${i18n.selfUpdateRecheckBtn}</button>
+    `;
+  } else if (selfUpdatePhase === 'checked' && selfUpdateCheck) {
+    const c = selfUpdateCheck;
+    if (!c.isGitRepo) {
+      bodyEl.innerHTML = `<div class="callout callout-info" style="margin-top:0;">${i18n.selfUpdateNotGit}</div>`;
+      footerEl.innerHTML = `<button class="btn" id="su-close-btn">${i18n.closeBtn}</button>`;
+    } else if (!c.hasUpdate) {
+      bodyEl.innerHTML = `<div class="callout callout-success" style="margin-top:0;">${escapeHtml(
+        i18n.selfUpdateLatest(c.currentVersion, c.localSha || '')
+      )}</div>`;
+      footerEl.innerHTML = `
+        <button class="btn" id="su-recheck-btn">${i18n.selfUpdateRecheckBtn}</button>
+        <button class="btn btn-primary" id="su-close-btn">${i18n.closeBtn}</button>
+      `;
+    } else {
+      const commitLine = c.latestCommitMessage
+        ? `<p style="margin:10px 0 0;font-size:13px;color:var(--text-secondary);"><strong>${i18n.selfUpdateLatestCommit}:</strong> ${escapeHtml(c.latestCommitMessage)} (<code>${escapeHtml(c.remoteSha || '')}</code>)</p>`
+        : '';
+      const dirtyWarn = c.dirty
+        ? `<div class="callout callout-danger">${i18n.selfUpdateDirtyWarn}</div>`
+        : '';
+      bodyEl.innerHTML = `
+        <div class="callout callout-info" style="margin-top:0;">
+          ${escapeHtml(i18n.selfUpdateAvail(c.currentVersion, c.remoteVersion || c.currentVersion, c.behindCount))}
+        </div>
+        ${commitLine}
+        ${dirtyWarn}
+      `;
+      footerEl.innerHTML = `
+        <button class="btn" id="su-close-btn">${i18n.cancelBtn}</button>
+        <button class="btn btn-primary" id="su-pull-btn" ${c.dirty ? 'disabled' : ''}>${i18n.selfUpdatePullBtn}</button>
+      `;
+    }
+  } else if (selfUpdatePhase === 'updating') {
+    bodyEl.innerHTML = `<p style="margin:0;">${i18n.selfUpdatePullingBtn}</p>`;
+    footerEl.innerHTML = `<button class="btn btn-primary" disabled>${i18n.selfUpdatePullingBtn}</button>`;
+  } else if (selfUpdatePhase === 'done' && selfUpdateResult) {
+    const r = selfUpdateResult;
+    const msg = r.serverChanged
+      ? i18n.selfUpdateDoneServer(r.newVersion, r.afterSha)
+      : i18n.selfUpdateDoneUi(r.newVersion, r.afterSha);
+    const logHtml = r.log ? `<pre class="update-log">${escapeHtml(r.log)}</pre>` : '';
+    bodyEl.innerHTML = `<div class="callout callout-success" style="margin-top:0;">${escapeHtml(msg)}</div>${logHtml}`;
+    footerEl.innerHTML = `<button class="btn btn-primary" id="su-close-btn">${i18n.closeBtn}</button>`;
+  }
+
+  document.getElementById('su-close-btn')?.addEventListener('click', () => {
+    selfUpdateOpen = false;
+    renderSelfUpdateModal();
+  });
+  document.getElementById('su-recheck-btn')?.addEventListener('click', () => openSelfUpdateModal());
+  document.getElementById('su-pull-btn')?.addEventListener('click', () => executeSelfUpdate());
+
+  backdrop.classList.remove('hidden');
+}
+
 function syncStaticLabels() {
   const i18n = t();
+  const verEl = document.getElementById('plugin-version');
   const wsBtnLabel = document.getElementById('ws-btn-label');
   const wsBtn = document.getElementById('toggle-ws-btn');
+  const selfUpdLabel = document.getElementById('self-update-label');
+  const selfUpdBtn = document.getElementById('self-update-btn');
   const refreshLabel = document.getElementById('refresh-btn-label');
   const langBtn = document.getElementById('lang-btn');
   const wsInput = document.getElementById('ws-input') as HTMLInputElement | null;
@@ -470,8 +710,11 @@ function syncStaticLabels() {
   const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
   const previewCopyBtn = document.getElementById('preview-copy-btn');
 
+  if (verEl) verEl.textContent = `v${payload.pluginInfo?.version || '1.1.0'}`;
   if (wsBtnLabel) wsBtnLabel.textContent = i18n.workspacesBtn;
   if (wsBtn) wsBtn.setAttribute('title', i18n.workspacesTip);
+  if (selfUpdLabel) selfUpdLabel.textContent = i18n.selfUpdateBtn;
+  if (selfUpdBtn) selfUpdBtn.setAttribute('title', i18n.selfUpdateTip);
   if (refreshLabel) refreshLabel.textContent = i18n.refreshBtn;
   if (langBtn) {
     langBtn.textContent = i18n.langSwitch;
@@ -500,6 +743,7 @@ function render() {
         : filtered
             .map((s) => {
               const isBusy = busyIds.has(s.id);
+              const isUpdating = updatingIds.has(s.id);
               const linkBadge = s.isSymlink
                 ? `<span class="badge badge-link" title="${escapeHtml(i18n.badgeLinkTip(s.linkTarget || ''))}">${i18n.badgeLink}</span>`
                 : '';
@@ -514,6 +758,25 @@ function render() {
                 ? `<span class="badge badge-builtin">${i18n.badgeBuiltin}</span>`
                 : `<span class="badge">${escapeHtml(s.scopeLabel)}</span>`;
 
+              const updateBtnHtml =
+                !s.isBuiltin && s.updateKind
+                  ? `<button
+                      class="icon-btn update"
+                      data-action="update"
+                      data-id="${escapeHtml(s.id)}"
+                      ${isBusy || isUpdating || !s.enabled ? 'disabled' : ''}
+                      title="${escapeHtml(
+                        !s.enabled
+                          ? i18n.updateDisabledTip
+                          : s.updateKind === 'cli'
+                            ? i18n.updateCliTip
+                            : i18n.updateGitTip
+                      )}"
+                    >
+                      <svg class="${isUpdating ? 'spinning' : ''}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    </button>`
+                  : '';
+
               const rightControls = s.isBuiltin
                 ? `
                   <button class="icon-btn" data-action="preview" data-id="${escapeHtml(s.id)}" title="${escapeHtml(i18n.previewTip)}">
@@ -525,13 +788,14 @@ function render() {
                   <button class="icon-btn" data-action="preview" data-id="${escapeHtml(s.id)}" title="${escapeHtml(i18n.previewTip)}">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                   </button>
+                  ${updateBtnHtml}
                   <button
                     class="switch${s.enabled ? ' checked' : ''}"
                     role="switch"
                     aria-checked="${s.enabled}"
                     data-action="toggle"
                     data-id="${escapeHtml(s.id)}"
-                    ${isBusy ? 'disabled' : ''}
+                    ${isBusy || isUpdating ? 'disabled' : ''}
                     title="${escapeHtml(s.enabled ? i18n.toggleOffTip : i18n.toggleOnTip)}"
                   >
                     <span class="switch-thumb"></span>
@@ -540,7 +804,7 @@ function render() {
                     class="icon-btn danger"
                     data-action="delete"
                     data-id="${escapeHtml(s.id)}"
-                    ${isBusy ? 'disabled' : ''}
+                    ${isBusy || isUpdating ? 'disabled' : ''}
                     title="${escapeHtml(s.isSymlink ? i18n.deleteLinkTip : i18n.deleteTip)}"
                   >
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
@@ -625,10 +889,14 @@ function mountShell() {
     <div class="app-shell">
       <div class="header">
         <div class="header-title-group">
-          <h1>${i18n.title}</h1>
+          <h1>${i18n.title} <span class="version-pill" id="plugin-version">v1.1.0</span></h1>
           <p class="header-subtitle" id="header-subtitle">${i18n.loading}</p>
         </div>
         <div class="header-actions">
+          <button class="btn" id="self-update-btn" title="${escapeHtml(i18n.selfUpdateTip)}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="self-update-label">${i18n.selfUpdateBtn}</span>
+          </button>
           <button class="btn" id="toggle-ws-btn" title="${escapeHtml(i18n.workspacesTip)}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
             <span id="ws-btn-label">${i18n.workspacesBtn}</span>
@@ -674,6 +942,17 @@ function mountShell() {
       </div>
     </div>
 
+    <div class="modal-backdrop hidden" id="self-update-modal">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="self-update-title"></h2>
+          <button class="icon-btn" id="self-update-x-btn" aria-label="${escapeHtml(i18n.closeLabel)}">✕</button>
+        </div>
+        <div class="modal-body" id="self-update-body"></div>
+        <div class="modal-footer" id="self-update-footer"></div>
+      </div>
+    </div>
+
     <div class="modal-backdrop hidden" id="preview-modal">
       <div class="modal modal-lg">
         <div class="modal-header">
@@ -695,11 +974,13 @@ function mountShell() {
   `;
 
   document.getElementById('refresh-btn')!.addEventListener('click', () => refreshList(false));
+  document.getElementById('self-update-btn')!.addEventListener('click', () => openSelfUpdateModal());
   document.getElementById('lang-btn')!.addEventListener('click', () => {
     localeManuallySet = true;
     locale = locale === 'zh' ? 'en' : 'zh';
     render();
     renderDeleteModal();
+    renderSelfUpdateModal();
   });
 
   document.getElementById('toggle-ws-btn')!.addEventListener('click', () => {
@@ -741,6 +1022,7 @@ function mountShell() {
     if (!skill) return;
 
     if (action === 'toggle') handleToggle(skill);
+    else if (action === 'update') handleUpdateSkill(skill);
     else if (action === 'delete') {
       pendingDelete = skill;
       renderDeleteModal();
@@ -759,6 +1041,16 @@ function mountShell() {
     if (e.target === e.currentTarget) closeDelete();
   });
 
+  const closeSelfUpdate = () => {
+    if (selfUpdatePhase === 'updating') return;
+    selfUpdateOpen = false;
+    renderSelfUpdateModal();
+  };
+  document.getElementById('self-update-x-btn')!.addEventListener('click', closeSelfUpdate);
+  document.getElementById('self-update-modal')!.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeSelfUpdate();
+  });
+
   const closePreview = () => document.getElementById('preview-modal')!.classList.add('hidden');
   document.getElementById('preview-close-btn')!.addEventListener('click', closePreview);
   document.getElementById('preview-modal')!.addEventListener('click', (e) => {
@@ -768,6 +1060,7 @@ function mountShell() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeDelete();
+      closeSelfUpdate();
       closePreview();
     }
   });

@@ -60,7 +60,45 @@ body {
   letter-spacing: -0.02em;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.version-pill {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-secondary);
+}
+
+.callout-success {
+  background: var(--bg-success);
+  color: var(--text-success);
+  border: 1px solid transparent;
+}
+
+.update-log {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+}
+
+.icon-btn.update:hover:not(:disabled) {
+  background: var(--bg-info);
+  color: var(--text-info);
+  border-color: transparent;
 }
 
 .header-subtitle {
