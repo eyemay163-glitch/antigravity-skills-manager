@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-skills-manager",
+  "version": "1.0.0",
+  "description": "Native MCP App Skills Manager for Google Antigravity — view, toggle on/off, preview, and safely delete installed skills right inside Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "esbuild": "^0.25.0",
+    "zod": "^3.25.0"
+  }
+}
